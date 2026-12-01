@@ -65,6 +65,7 @@ async def lifespan(_: FastAPI):
                 history_path,
                 selected_path.with_name("electorate_profile.parquet"),
                 selected_path.with_name("candidate_photos.parquet"),
+                selected_path.with_name("candidate_zone_votes.parquet"),
             )
         except OSError:
             cache_state.DATA_LAST_MODIFIED_TS = None
