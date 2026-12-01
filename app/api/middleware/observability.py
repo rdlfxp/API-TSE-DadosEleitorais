@@ -12,6 +12,7 @@ from app.core.logging import logger
 from app.infra.cache import configure_cache_headers, process_memory_mb
 from app.infra.metrics import METRICS, METRICS_LOCK
 from app.infra.rate_limit import get_rate_limit_bucket_count
+from app.infra.service_token import SERVICE_TOKEN_HEADER, match_service_token, parse_service_tokens
 from app.services.cache_warmup import WARMUP_HEADER, WARMUP_TOKEN
 
 
@@ -24,19 +25,33 @@ def register_observability_middleware(app) -> None:
         client_ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (request.client.host if request.client else "unknown")
 
         is_warmup = secrets.compare_digest(request.headers.get(WARMUP_HEADER, ""), WARMUP_TOKEN)
+        rate_key, limit_per_window, limit_subject = client_ip, int(settings.rate_limit_max_requests_per_ip), "este IP"
+        provided_token = request.headers.get(SERVICE_TOKEN_HEADER)
+        if provided_token is not None and not is_warmup:
+            service_label = match_service_token(provided_token, parse_service_tokens(settings.service_tokens))
+            if service_label is None:
+                with METRICS_LOCK:
+                    METRICS["requests_4xx_total"] += 1
+                logger.info(json.dumps({"event": "service_token_rejected", "request_id": request_id, "client_ip": client_ip, "path": request.url.path}, ensure_ascii=False))
+                return JSONResponse(
+                    status_code=401,
+                    headers={"X-Request-Id": request_id, "Cache-Control": "no-store, max-age=0", "X-Cache-Policy": "no-store", "X-Cache-TTL": "0", "X-Memory-Cache": "BYPASS"},
+                    content=build_error_payload(401, "Token de servico invalido.", request_id),
+                )
+            rate_key, limit_per_window, limit_subject = service_label, int(settings.rate_limit_max_requests_per_service_token), "este token de servico"
         if settings.rate_limit_enabled and not is_warmup:
             window = max(1, int(settings.rate_limit_window_seconds))
-            limit = max(1, int(settings.rate_limit_max_requests_per_ip))
+            limit = max(1, limit_per_window)
             bucket = int(time.time() // window)
-            current = get_rate_limit_bucket_count(client_ip, bucket, window)
+            current = get_rate_limit_bucket_count(rate_key, bucket, window)
             if current > limit:
                 with METRICS_LOCK:
                     METRICS["requests_4xx_total"] += 1
-                logger.info(json.dumps({"event": "rate_limit_exceeded", "request_id": request_id, "client_ip": client_ip, "path": request.url.path}, ensure_ascii=False))
+                logger.info(json.dumps({"event": "rate_limit_exceeded", "request_id": request_id, "client_ip": client_ip, "rate_key": rate_key, "path": request.url.path}, ensure_ascii=False))
                 return JSONResponse(
                     status_code=429,
                     headers={"X-Request-Id": request_id, "Retry-After": str(window), "Cache-Control": "no-store, max-age=0", "X-Cache-Policy": "no-store", "X-Cache-TTL": "0", "X-Memory-Cache": "BYPASS"},
-                    content=build_error_payload(429, "Limite de requisicoes excedido para este IP.", request_id),
+                    content=build_error_payload(429, f"Limite de requisicoes excedido para {limit_subject}.", request_id),
                 )
 
         with METRICS_LOCK:

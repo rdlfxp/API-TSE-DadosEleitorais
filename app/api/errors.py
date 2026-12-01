@@ -18,6 +18,8 @@ def error_code_for_status(status_code: int) -> str:
         return "BAD_REQUEST"
     if status_code == 422:
         return "VALIDATION_ERROR"
+    if status_code == 401:
+        return "UNAUTHORIZED"
     if status_code == 429:
         return "RATE_LIMITED"
     if status_code == 404:

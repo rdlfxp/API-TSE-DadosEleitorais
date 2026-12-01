@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     rate_limit_window_seconds: int = 60
     rate_limit_max_requests_per_ip: int = 120
+    # BFF do site: um ou mais tokens (separados por virgula) com cota propria por janela.
+    # Vazio = recurso desligado (cabecalho X-Service-Token passa a ser rejeitado com 401).
+    service_tokens: str | None = None
+    rate_limit_max_requests_per_service_token: int = 3000
     analytics_cache_ttl_seconds: int = 60
     analytics_top_candidates_cache_ttl_seconds: int = 45
     analytics_search_cache_ttl_seconds: int = 15552000

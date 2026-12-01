@@ -85,3 +85,22 @@ jobs:
             --retries 6 \
             --retry-delay 5 \
             --candidate-endpoints-mode best-effort
+
+      # Depois que a API nova esta no ar e saudavel, o site (Cloudflare Worker) precisa descartar o cache de fetch
+      # das respostas antigas: tag "api" = todas as consultas a API. Faz parte do deploy (e nao do data-refresh)
+      # porque a API so le o snapshot novo ao reiniciar. Sem os secrets, o passo e ignorado.
+      - name: Revalidate site cache
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
+        run: |
+          if [ -z "$SITE_URL" ] || [ -z "$REVALIDATE_SECRET" ]; then
+            echo "SITE_URL/REVALIDATE_SECRET ausentes; revalidacao do site ignorada."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-delay 5 --retry-all-errors --max-time 30 \
+            -X POST "${SITE_URL%/}/api/revalidate" \
+            -H "Authorization: Bearer ${REVALIDATE_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d '{"tag":"api"}'

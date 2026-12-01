@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from app.services.analytics.duckdb_service import DuckDBAnalyticsService
+from app.services.analytics.pandas_service import AnalyticsService
 
 
 def _row(cargo, uf, ue, cd, zona, sq, votes, ano=2026) -> dict:
@@ -77,3 +78,124 @@ def test_municipal_office_zone_items_also_carry_codes(service):
     for item in items:
         assert all(item.get(field) not in (None, "") for field in REQUIRED), item
         assert item["cd_municipio_ibge"] == "3550308"
+
+
+@pytest.fixture
+def compact_services(tmp_path):
+    analytics_rows = [
+        {
+            "ANO_ELEICAO": 2022, "NR_TURNO": 1, "SG_UF": "SP", "NM_UE": "SÃO PAULO",
+            "CD_MUNICIPIO": None, "NR_ZONA": None, "DS_CARGO": "Deputado Federal",
+            "SQ_CANDIDATO": 1001, "NR_CANDIDATO": 1111,
+            "NM_CANDIDATO": "MARIA CIVIL DA SILVA", "NM_URNA_CANDIDATO": "MARIA URNA",
+            "SG_PARTIDO": "AA", "DS_SIT_TOT_TURNO": "ELEITO", "QT_VOTOS_NOMINAIS_VALIDOS": 600,
+        },
+        {
+            "ANO_ELEICAO": 2022, "NR_TURNO": 1, "SG_UF": "SP", "NM_UE": "SÃO PAULO",
+            "CD_MUNICIPIO": None, "NR_ZONA": None, "DS_CARGO": "Deputado Estadual",
+            "SQ_CANDIDATO": 1002, "NR_CANDIDATO": 22222,
+            "NM_CANDIDATO": "JOAO ESTADUAL", "NM_URNA_CANDIDATO": "JOAO EST",
+            "SG_PARTIDO": "BB", "DS_SIT_TOT_TURNO": "ELEITO", "QT_VOTOS_NOMINAIS_VALIDOS": 250,
+        },
+        {
+            "ANO_ELEICAO": 2022, "NR_TURNO": 1, "SG_UF": "DF", "NM_UE": "DISTRITO FEDERAL",
+            "CD_MUNICIPIO": None, "NR_ZONA": None, "DS_CARGO": "Deputado Distrital",
+            "SQ_CANDIDATO": 1003, "NR_CANDIDATO": 33333,
+            "NM_CANDIDATO": "ANA DISTRITAL", "NM_URNA_CANDIDATO": "ANA DIST",
+            "SG_PARTIDO": "CC", "DS_SIT_TOT_TURNO": "ELEITO", "QT_VOTOS_NOMINAIS_VALIDOS": 90,
+        },
+        {
+            "ANO_ELEICAO": 2026, "NR_TURNO": 1, "SG_UF": "SP", "NM_UE": "SÃO PAULO",
+            "CD_MUNICIPIO": None, "NR_ZONA": None, "DS_CARGO": "Governador",
+            "SQ_CANDIDATO": 1004, "NR_CANDIDATO": 44,
+            "NM_CANDIDATO": "CARLOS GOV", "NM_URNA_CANDIDATO": "CARLOS GOV",
+            "SG_PARTIDO": "DD", "DS_SIT_TOT_TURNO": "2º TURNO", "QT_VOTOS_NOMINAIS_VALIDOS": 400,
+        },
+        {
+            "ANO_ELEICAO": 2026, "NR_TURNO": 2, "SG_UF": "SP", "NM_UE": "SÃO PAULO",
+            "CD_MUNICIPIO": None, "NR_ZONA": None, "DS_CARGO": "Governador",
+            "SQ_CANDIDATO": 1004, "NR_CANDIDATO": 44,
+            "NM_CANDIDATO": "CARLOS GOV", "NM_URNA_CANDIDATO": "CARLOS GOV",
+            "SG_PARTIDO": "DD", "DS_SIT_TOT_TURNO": "ELEITO", "QT_VOTOS_NOMINAIS_VALIDOS": 500,
+        },
+        {
+            "ANO_ELEICAO": 2018, "NR_TURNO": 1, "SG_UF": "SP", "NM_UE": "SÃO PAULO",
+            "CD_MUNICIPIO": None, "NR_ZONA": None, "DS_CARGO": "Senador",
+            "SQ_CANDIDATO": 1005, "NR_CANDIDATO": 555,
+            "NM_CANDIDATO": "PEDRO SEN", "NM_URNA_CANDIDATO": "PEDRO SEN",
+            "SG_PARTIDO": "EE", "DS_SIT_TOT_TURNO": "ELEITO", "QT_VOTOS_NOMINAIS_VALIDOS": 700,
+        },
+    ]
+    zone_rows = [
+        {"ano": 2022, "turno": 1, "uf": "SP", "cd_municipio": "71072", "nm_municipio": "SÃO PAULO", "nr_zona": 258, "cd_cargo": 6, "ds_cargo": "Deputado Federal", "sq_candidato": 1001, "nr_candidato": 1111, "nm_urna_candidato": "MARIA URNA", "sg_partido": "AA", "votos": 350},
+        {"ano": 2022, "turno": 1, "uf": "SP", "cd_municipio": "71072", "nm_municipio": "SÃO PAULO", "nr_zona": 1, "cd_cargo": 6, "ds_cargo": "Deputado Federal", "sq_candidato": 1001, "nr_candidato": 1111, "nm_urna_candidato": "MARIA URNA", "sg_partido": "AA", "votos": 100},
+        {"ano": 2022, "turno": 1, "uf": "SP", "cd_municipio": "62910", "nm_municipio": "CAMPINAS", "nr_zona": 372, "cd_cargo": 6, "ds_cargo": "Deputado Federal", "sq_candidato": 1001, "nr_candidato": 1111, "nm_urna_candidato": "MARIA URNA", "sg_partido": "AA", "votos": 150},
+        {"ano": 2022, "turno": 1, "uf": "SP", "cd_municipio": "71072", "nm_municipio": "SÃO PAULO", "nr_zona": 2, "cd_cargo": 7, "ds_cargo": "Deputado Estadual", "sq_candidato": 1002, "nr_candidato": 22222, "nm_urna_candidato": "JOAO EST", "sg_partido": "BB", "votos": 250},
+        {"ano": 2022, "turno": 1, "uf": "DF", "cd_municipio": "97012", "nm_municipio": "BRASÍLIA", "nr_zona": 1, "cd_cargo": 8, "ds_cargo": "Deputado Distrital", "sq_candidato": 1003, "nr_candidato": 33333, "nm_urna_candidato": "ANA DIST", "sg_partido": "CC", "votos": 90},
+        {"ano": 2026, "turno": 1, "uf": "SP", "cd_municipio": "71072", "nm_municipio": "SÃO PAULO", "nr_zona": 10, "cd_cargo": 3, "ds_cargo": "Governador", "sq_candidato": 1004, "nr_candidato": 44, "nm_urna_candidato": "CARLOS GOV", "sg_partido": "DD", "votos": 400},
+        {"ano": 2026, "turno": 2, "uf": "SP", "cd_municipio": "62910", "nm_municipio": "CAMPINAS", "nr_zona": 372, "cd_cargo": 3, "ds_cargo": "Governador", "sq_candidato": 1004, "nr_candidato": 44, "nm_urna_candidato": "CARLOS GOV", "sg_partido": "DD", "votos": 500},
+        {"ano": 2018, "turno": 1, "uf": "SP", "cd_municipio": "71072", "nm_municipio": "SÃO PAULO", "nr_zona": 5, "cd_cargo": 5, "ds_cargo": "Senador", "sq_candidato": 1005, "nr_candidato": 555, "nm_urna_candidato": "PEDRO SEN", "sg_partido": "EE", "votos": 700},
+    ]
+    analytics_path = tmp_path / "analytics.parquet"
+    zone_path = tmp_path / "candidate_zone_votes.parquet"
+    pd.DataFrame(analytics_rows).to_parquet(analytics_path, index=False)
+    pd.DataFrame(zone_rows).to_parquet(zone_path, index=False)
+
+    duck = DuckDBAnalyticsService.from_file(str(analytics_path), default_top_n=20, max_top_n=100)
+    pandas_svc = AnalyticsService.from_file(str(analytics_path), default_top_n=20, max_top_n=100)
+    yield duck, pandas_svc
+    duck.close()
+
+
+@pytest.mark.parametrize(
+    ("cid", "year", "office", "state", "expected_ibge_zones"),
+    [
+        ("1001", 2022, "Deputado Federal", "SP", {("3550308", "258"), ("3550308", "1"), ("3509502", "372")}),
+        ("1002", 2022, "Deputado Estadual", "SP", {("3550308", "2")}),
+        ("1003", 2022, "Deputado Distrital", "DF", {("5300108", "1")}),
+        ("1004", 2026, "Governador", "SP", {("3550308", "10"), ("3509502", "372")}),
+        ("1005", 2018, "Senador", "SP", {("3550308", "5")}),
+    ],
+)
+def test_compact_offices_resolve_zones_from_side_table_with_parity(
+    compact_services, cid, year, office, state, expected_ibge_zones
+):
+    duck, pandas_svc = compact_services
+    duck_res = duck.candidate_vote_distribution(
+        candidate_id=cid, level="zona", year=year, state=state, office=office, page=1, page_size=100
+    )
+    pandas_res = pandas_svc.candidate_vote_distribution(
+        candidate_id=cid, level="zona", year=year, state=state, office=office, page=1, page_size=100
+    )
+    assert duck_res == pandas_res
+    items = duck_res["items"]
+    assert {(i["cd_municipio_ibge"], i["zone_id"]) for i in items} == expected_ibge_zones
+    for item in items:
+        assert all(item.get(field) not in (None, "") for field in REQUIRED), item
+
+
+@pytest.mark.parametrize("identifier", ["1001", "1111", "MARIA CIVIL DA SILVA"])
+def test_compact_office_zone_lookup_by_sq_number_and_civil_name(compact_services, identifier):
+    duck, pandas_svc = compact_services
+    duck_res = duck.candidate_vote_distribution(
+        candidate_id=identifier, level="zona", year=2022, state="SP", office="Deputado Federal", page=1, page_size=100
+    )
+    pandas_res = pandas_svc.candidate_vote_distribution(
+        candidate_id=identifier, level="zona", year=2022, state="SP", office="Deputado Federal", page=1, page_size=100
+    )
+    assert len(duck_res["items"]) == 3
+    assert duck_res["total_candidate_votes"] == 600
+    assert duck_res["items"] == pandas_res["items"]
+
+
+def test_compact_office_zone_municipality_filters(compact_services):
+    duck, pandas_svc = compact_services
+    for mun, expected_zones in [("CAMPINAS", {"372"}), ("SAO PAULO", {"258", "1"})]:
+        duck_items = _zones(
+            duck, candidate_id="1001", year=2022, office="Deputado Federal", state="SP", municipality=mun
+        )
+        pandas_items = _zones(
+            pandas_svc, candidate_id="1001", year=2022, office="Deputado Federal", state="SP", municipality=mun
+        )
+        assert {i["zone_id"] for i in duck_items} == expected_zones
+        assert duck_items == pandas_items
