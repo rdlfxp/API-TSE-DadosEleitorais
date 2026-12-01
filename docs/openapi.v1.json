@@ -187,6 +187,335 @@
         }
       }
     },
+    "/v1/analytics/resultado-municipios": {
+      "get": {
+        "summary": "Analytics Municipal Results",
+        "description": "Quem liderou a votacao do cargo em cada municipio da UF (base do mapa coropletico).\n\nO lider e o mais votado no municipio, tambem em cargos proporcionais e no Presidente/Governador (nao e o eleito da disputa).\nGovernador, Senador e Deputados so tem detalhe municipal de 2018 em diante.",
+        "operationId": "analytics_municipal_results_v1_analytics_resultado_municipios_get",
+        "parameters": [
+          {
+            "name": "uf",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 2,
+              "description": "UF (ex.: SP).",
+              "title": "Uf"
+            },
+            "description": "UF (ex.: SP)."
+          },
+          {
+            "name": "cargo",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Presidente, Governador, Senador, Deputado Federal, Deputado Estadual, Deputado Distrital, Prefeito ou Vereador.",
+              "title": "Cargo"
+            },
+            "description": "Presidente, Governador, Senador, Deputado Federal, Deputado Estadual, Deputado Distrital, Prefeito ou Vereador."
+          },
+          {
+            "name": "ano",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ano"
+            }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Year"
+            }
+          },
+          {
+            "name": "turno",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sem turno, cada municipio usa o ultimo turno com votos (nao soma 1o e 2o).",
+              "title": "Turno"
+            },
+            "description": "Sem turno, cada municipio usa o ultimo turno com votos (nao soma 1o e 2o)."
+          },
+          {
+            "name": "top_n",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10,
+              "minimum": 1,
+              "description": "Quantos candidatos devolver por municipio.",
+              "default": 3,
+              "title": "Top N"
+            },
+            "description": "Quantos candidatos devolver por municipio."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MunicipalResultsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analytics/resultado-ufs": {
+      "get": {
+        "summary": "Analytics Uf Results",
+        "description": "Quem liderou a votacao do cargo em cada UF (nivel Brasil do mapa coropletico).\n\nSo para disputas estaduais/nacionais (Presidente, Governador, Senador); o lider e o mais votado na UF.",
+        "operationId": "analytics_uf_results_v1_analytics_resultado_ufs_get",
+        "parameters": [
+          {
+            "name": "cargo",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Presidente, Governador ou Senador.",
+              "title": "Cargo"
+            },
+            "description": "Presidente, Governador ou Senador."
+          },
+          {
+            "name": "ano",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ano"
+            }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Year"
+            }
+          },
+          {
+            "name": "turno",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sem turno, cada UF usa o ultimo turno com votos (nao soma 1o e 2o).",
+              "title": "Turno"
+            },
+            "description": "Sem turno, cada UF usa o ultimo turno com votos (nao soma 1o e 2o)."
+          },
+          {
+            "name": "top_n",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10,
+              "minimum": 1,
+              "description": "Quantos candidatos devolver por UF.",
+              "default": 3,
+              "title": "Top N"
+            },
+            "description": "Quantos candidatos devolver por UF."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UFResultsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/analytics/overview": {
       "get": {
         "summary": "Analytics Overview",
@@ -5512,6 +5841,199 @@
         ],
         "title": "LiveResultsResponse"
       },
+      "MunicipalResultCandidate": {
+        "properties": {
+          "sq_candidato": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sq Candidato",
+            "description": "SQ_CANDIDATO do TSE. Nao e unico entre eleicoes (repete em 2002-2008): use junto com ano, UF, municipio e cargo."
+          },
+          "numero": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numero",
+            "description": "Numero do candidato na urna."
+          },
+          "nome_urna": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nome Urna",
+            "description": "Nome de urna do candidato."
+          },
+          "partido": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partido"
+          },
+          "situacao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Situacao",
+            "description": "Situacao no municipio (ex.: ELEITO). So vem preenchida em Prefeito e Vereador; nos demais cargos a situacao e da disputa inteira, nao do municipio, entao fica nula."
+          },
+          "votos": {
+            "type": "integer",
+            "title": "Votos",
+            "description": "Votos nominais validos do candidato no municipio e turno de referencia (soma das zonas)."
+          },
+          "percentual": {
+            "type": "number",
+            "title": "Percentual",
+            "description": "% dos votos nominais validos do municipio no turno de referencia. Nao inclui brancos e nulos."
+          }
+        },
+        "type": "object",
+        "required": [
+          "votos",
+          "percentual"
+        ],
+        "title": "MunicipalResultCandidate"
+      },
+      "MunicipalResultItem": {
+        "properties": {
+          "cd_municipio": {
+            "type": "string",
+            "title": "Cd Municipio",
+            "description": "Codigo TSE do municipio (5 digitos)."
+          },
+          "cd_municipio_ibge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cd Municipio Ibge",
+            "description": "Codigo IBGE (7 digitos), chave das malhas de mapa."
+          },
+          "nome": {
+            "type": "string",
+            "title": "Nome"
+          },
+          "turno_referencia": {
+            "type": "integer",
+            "title": "Turno Referencia",
+            "description": "Turno usado neste municipio: o informado em `turno` ou, sem ele, o ultimo com votos ali."
+          },
+          "total_votos_nominais": {
+            "type": "integer",
+            "title": "Total Votos Nominais"
+          },
+          "margem_pp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margem Pp",
+            "description": "Diferenca, em pontos percentuais, entre o 1o e o 2o colocado. Nulo com um unico candidato."
+          },
+          "candidatos": {
+            "items": {
+              "$ref": "#/components/schemas/MunicipalResultCandidate"
+            },
+            "type": "array",
+            "title": "Candidatos",
+            "description": "Os `top_n` mais votados, em ordem decrescente de votos. O primeiro lidera o municipio."
+          }
+        },
+        "type": "object",
+        "required": [
+          "cd_municipio",
+          "nome",
+          "turno_referencia",
+          "total_votos_nominais"
+        ],
+        "title": "MunicipalResultItem"
+      },
+      "MunicipalResultsResponse": {
+        "properties": {
+          "ano": {
+            "type": "integer",
+            "title": "Ano"
+          },
+          "cargo": {
+            "type": "string",
+            "title": "Cargo"
+          },
+          "uf": {
+            "type": "string",
+            "title": "Uf"
+          },
+          "turno": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turno",
+            "description": "Turno pedido; nulo quando nao informado (vale o ultimo de cada municipio)."
+          },
+          "top_n": {
+            "type": "integer",
+            "title": "Top N"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MunicipalResultItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ano",
+          "cargo",
+          "uf",
+          "top_n",
+          "total"
+        ],
+        "title": "MunicipalResultsResponse"
+      },
       "MunicipioItem": {
         "properties": {
           "nome": {
@@ -6363,6 +6885,95 @@
           "metric"
         ],
         "title": "UFMapResponse"
+      },
+      "UFResultItem": {
+        "properties": {
+          "uf": {
+            "type": "string",
+            "title": "Uf"
+          },
+          "turno_referencia": {
+            "type": "integer",
+            "title": "Turno Referencia"
+          },
+          "total_votos_nominais": {
+            "type": "integer",
+            "title": "Total Votos Nominais"
+          },
+          "margem_pp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margem Pp"
+          },
+          "candidatos": {
+            "items": {
+              "$ref": "#/components/schemas/MunicipalResultCandidate"
+            },
+            "type": "array",
+            "title": "Candidatos"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uf",
+          "turno_referencia",
+          "total_votos_nominais",
+          "candidatos"
+        ],
+        "title": "UFResultItem"
+      },
+      "UFResultsResponse": {
+        "properties": {
+          "ano": {
+            "type": "integer",
+            "title": "Ano"
+          },
+          "cargo": {
+            "type": "string",
+            "title": "Cargo"
+          },
+          "turno": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turno"
+          },
+          "top_n": {
+            "type": "integer",
+            "title": "Top N"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UFResultItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ano",
+          "cargo",
+          "top_n",
+          "total",
+          "items"
+        ],
+        "title": "UFResultsResponse"
       },
       "VoteDistributionItem": {
         "properties": {

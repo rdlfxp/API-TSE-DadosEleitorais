@@ -13,12 +13,15 @@ from app.api.dependencies import (
 from app.api.errors import ERROR_RESPONSES
 from app.core.config import settings
 from app.domain.municipios import list_municipios
+from app.services.analytics.municipal_results import MUNICIPAL_RESULT_CARGOS, UF_RESULT_CARGOS, normalize_cargo
 from app.schemas import (
     AgeStatsResponse,
     CandidateSearchResponse,
     CorRacaComparativoResponse,
     FilterOptionsResponse,
     GroupedDistributionResponse,
+    MunicipalResultsResponse,
+    UFResultsResponse,
     MunicipiosResponse,
     OccupationGenderResponse,
     OfficialVacanciesResponse,
@@ -54,6 +57,55 @@ def analytics_municipios(request: Request, uf: str = Query(..., min_length=2, ma
 
     data = run_analytics_query(request, "/v1/analytics/municipios", {"uf": uf_key, "ano": resolved_ano}, build, cache_ttl_seconds=MEMORY_CACHE_TTL_BY_ENDPOINT["/v1/analytics/municipios"])
     return MunicipiosResponse(**data)
+
+
+@router.get("/v1/analytics/resultado-municipios", response_model=MunicipalResultsResponse, responses=ERROR_RESPONSES)
+def analytics_municipal_results(request: Request, uf: str = Query(..., min_length=2, max_length=2, description="UF (ex.: SP)."), cargo: str = Query(..., description="Presidente, Governador, Senador, Deputado Federal, Deputado Estadual, Deputado Distrital, Prefeito ou Vereador."), ano: int | None = Query(default=None), year: int | None = Query(default=None), turno: int | None = Query(default=None, ge=1, le=2, description="Sem turno, cada municipio usa o ultimo turno com votos (nao soma 1o e 2o)."), top_n: int = Query(default=3, ge=1, le=10, description="Quantos candidatos devolver por municipio.")) -> MunicipalResultsResponse:
+    """Quem liderou a votacao do cargo em cada municipio da UF (base do mapa coropletico).
+
+    O lider e o mais votado no municipio, tambem em cargos proporcionais e no Presidente/Governador (nao e o eleito da disputa).
+    Governador, Senador e Deputados so tem detalhe municipal de 2018 em diante.
+    """
+    resolved_ano = resolve_year_param(ano=ano, year=year)
+    if resolved_ano is None:
+        raise HTTPException(status_code=400, detail="Parametro obrigatorio ausente: ano (ou year).")
+    cargo_key = normalize_cargo(cargo)
+    if cargo_key not in MUNICIPAL_RESULT_CARGOS:
+        raise HTTPException(status_code=400, detail="cargo invalido para resultado por municipio. Use: " + ", ".join(sorted(c.title() for c in MUNICIPAL_RESULT_CARGOS)) + ".")
+    uf_key = uf.strip().upper()
+
+    def build() -> dict[str, object]:
+        data = get_service().municipal_results(ano=resolved_ano, cargo=cargo_key, uf=uf_key, turno=turno, top_n=top_n)
+        if data["total"] == 0:
+            # Levantado aqui dentro para que o "sem dados" nao fique em cache.
+            raise HTTPException(status_code=404, detail=f"Sem resultado por municipio para {cargo_key.title()} em {uf_key}, {resolved_ano}" + (f", turno {turno}." if turno else "."))
+        return data
+
+    data = run_analytics_query(request, "/v1/analytics/resultado-municipios", {"ano": resolved_ano, "cargo": cargo_key, "uf": uf_key, "turno": turno, "top_n": top_n}, build, cache_ttl_seconds=MEMORY_CACHE_TTL_BY_ENDPOINT["/v1/analytics/resultado-municipios"])
+    return MunicipalResultsResponse(**data)
+
+
+@router.get("/v1/analytics/resultado-ufs", response_model=UFResultsResponse, responses=ERROR_RESPONSES)
+def analytics_uf_results(request: Request, cargo: str = Query(..., description="Presidente, Governador ou Senador."), ano: int | None = Query(default=None), year: int | None = Query(default=None), turno: int | None = Query(default=None, ge=1, le=2, description="Sem turno, cada UF usa o ultimo turno com votos (nao soma 1o e 2o)."), top_n: int = Query(default=3, ge=1, le=10, description="Quantos candidatos devolver por UF.")) -> UFResultsResponse:
+    """Quem liderou a votacao do cargo em cada UF (nivel Brasil do mapa coropletico).
+
+    So para disputas estaduais/nacionais (Presidente, Governador, Senador); o lider e o mais votado na UF.
+    """
+    resolved_ano = resolve_year_param(ano=ano, year=year)
+    if resolved_ano is None:
+        raise HTTPException(status_code=400, detail="Parametro obrigatorio ausente: ano (ou year).")
+    cargo_key = normalize_cargo(cargo)
+    if cargo_key not in UF_RESULT_CARGOS:
+        raise HTTPException(status_code=400, detail="cargo invalido para resultado por UF. Use: " + ", ".join(sorted(c.title() for c in UF_RESULT_CARGOS)))
+
+    def build() -> dict[str, object]:
+        data = get_service().uf_results(ano=resolved_ano, cargo=cargo_key, turno=turno, top_n=top_n)
+        if data["total"] == 0:
+            raise HTTPException(status_code=404, detail=f"Sem resultado por UF para {cargo_key.title()}, {resolved_ano}" + (f", turno {turno}" if turno else "") + ".")
+        return data
+
+    data = run_analytics_query(request, "/v1/analytics/resultado-ufs", {"ano": resolved_ano, "cargo": cargo_key, "turno": turno, "top_n": top_n}, build, cache_ttl_seconds=MEMORY_CACHE_TTL_BY_ENDPOINT["/v1/analytics/resultado-ufs"])
+    return UFResultsResponse(**data)
 
 
 @router.get("/v1/analytics/overview", response_model=OverviewResponse, responses=ERROR_RESPONSES)

@@ -186,3 +186,50 @@ class PolarizacaoResponse(BaseModel):
     municipal_brasil: list[PolarizacaoMunicipalBrasilItem] = Field(default_factory=list)
     municipal_uf: list[PolarizacaoMunicipalUFItem] = Field(default_factory=list, description="Apenas prefeitos eleitos, um por municipio.")
     municipal_sem_resultado: list[PolarizacaoSemResultadoItem] = Field(default_factory=list, description="Municipios sem prefeito eleito (eleicao anulada ou pendente). Antes apareciam em municipal_uf com eleito=false.")
+
+
+class MunicipalResultCandidate(BaseModel):
+    sq_candidato: str | None = Field(default=None, description="SQ_CANDIDATO do TSE. Nao e unico entre eleicoes (repete em 2002-2008): use junto com ano, UF, municipio e cargo.")
+    numero: int | None = Field(default=None, description="Numero do candidato na urna.")
+    nome_urna: str | None = Field(default=None, description="Nome de urna do candidato.")
+    partido: str | None = None
+    situacao: str | None = Field(default=None, description="Situacao no municipio (ex.: ELEITO). So vem preenchida em Prefeito e Vereador; nos demais cargos a situacao e da disputa inteira, nao do municipio, entao fica nula.")
+    votos: int = Field(description="Votos nominais validos do candidato no municipio e turno de referencia (soma das zonas).")
+    percentual: float = Field(description="% dos votos nominais validos do municipio no turno de referencia. Nao inclui brancos e nulos.")
+
+
+class MunicipalResultItem(BaseModel):
+    cd_municipio: str = Field(description="Codigo TSE do municipio (5 digitos).")
+    cd_municipio_ibge: str | None = Field(default=None, description="Codigo IBGE (7 digitos), chave das malhas de mapa.")
+    nome: str
+    turno_referencia: int = Field(description="Turno usado neste municipio: o informado em `turno` ou, sem ele, o ultimo com votos ali.")
+    total_votos_nominais: int
+    margem_pp: float | None = Field(default=None, description="Diferenca, em pontos percentuais, entre o 1o e o 2o colocado. Nulo com um unico candidato.")
+    candidatos: list[MunicipalResultCandidate] = Field(default_factory=list, description="Os `top_n` mais votados, em ordem decrescente de votos. O primeiro lidera o municipio.")
+
+
+class MunicipalResultsResponse(BaseModel):
+    ano: int
+    cargo: str
+    uf: str
+    turno: int | None = Field(default=None, description="Turno pedido; nulo quando nao informado (vale o ultimo de cada municipio).")
+    top_n: int
+    total: int
+    items: list[MunicipalResultItem] = Field(default_factory=list)
+
+
+class UFResultItem(BaseModel):
+    uf: str
+    turno_referencia: int
+    total_votos_nominais: int
+    margem_pp: float | None = None
+    candidatos: list[MunicipalResultCandidate]
+
+
+class UFResultsResponse(BaseModel):
+    ano: int
+    cargo: str
+    turno: int | None = None
+    top_n: int
+    total: int
+    items: list[UFResultItem]

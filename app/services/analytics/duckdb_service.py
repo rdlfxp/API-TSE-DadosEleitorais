@@ -28,11 +28,12 @@ from app.services.analytics.common import (
 from app.domain.municipios import lookup_municipio
 from app.services.analytics.electorate import compute_electorate_profile, empty_electorate_profile
 from app.services.analytics.mixins import AnalyticsSupportMixin
+from app.services.analytics.municipal_results import DuckDBMunicipalResultsMixin, DuckDBUFResultsMixin
 from app.services.photos import PHOTO_INDEX_FILENAME, CandidatePhotoIndex
 from app.core.config import settings
 
 @dataclass
-class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
+class DuckDBAnalyticsService(DuckDBMunicipalResultsMixin, DuckDBUFResultsMixin, AnalyticsSupportMixin, CandidateHistoryMixin):
     conn: duckdb.DuckDBPyConnection
     default_top_n: int
     max_top_n: int
@@ -42,6 +43,7 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
     _database_path: str | None = field(default=None, init=False, repr=False)
     _candidate_history_relation: str = field(default="analytics", init=False, repr=False)
     _has_electorate_profile: bool = field(default=False, init=False, repr=False)
+    _has_candidate_zone_votes: bool = field(default=False, init=False, repr=False)
     photo_index: CandidatePhotoIndex | None = field(default=None, init=False, repr=False)
     _official_prefeito_totals_cache: dict[int, dict[str, int]] = field(default_factory=dict, init=False, repr=False)
     _zone_geometry_index_cache: dict[str, object] | None = field(default=None, init=False, repr=False)
@@ -147,6 +149,14 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                     f"SELECT * FROM read_parquet('{escaped_profile_path}')"
                 )
                 service._has_electorate_profile = True
+            zone_votes_path = path.with_name("candidate_zone_votes.parquet")
+            if zone_votes_path.exists():
+                escaped_zone_votes_path = str(zone_votes_path).replace("'", "''")
+                conn.execute(
+                    "CREATE OR REPLACE VIEW candidate_zone_votes AS "
+                    f"SELECT * FROM read_parquet('{escaped_zone_votes_path}')"
+                )
+                service._has_candidate_zone_votes = True
             service.photo_index = CandidatePhotoIndex.from_file(
                 path.with_name(PHOTO_INDEX_FILENAME), settings.photos_base_url, settings.photos_object_prefix
             )
@@ -2197,6 +2207,122 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
         placeholders = ", ".join(["?"] * len(ufs))
         return self._df(f"SELECT * FROM electorate_profile WHERE uf IN ({placeholders})", ufs)
 
+    def _zone_votes_from_table(
+        self,
+        *,
+        candidate_id: str,
+        candidate_rows: pd.DataFrame,
+        year: int | None,
+        state: str | None,
+        office: str | None,
+        round_filter: int | None,
+        municipality: str | None,
+    ) -> pd.DataFrame:
+        """Consulta votos por zona em candidate_zone_votes.parquet para cargos compactados no analytics."""
+        empty = pd.DataFrame(columns=["_zona", "_municipio", "_uf", "_cd_municipio", "votes"])
+        if not self._has_candidate_zone_votes:
+            return empty
+
+        clauses: list[str] = ["nr_zona IS NOT NULL", "TRIM(CAST(nr_zona AS VARCHAR)) <> ''"]
+        params: list[object] = []
+
+        if year is not None:
+            clauses.append("TRY_CAST(ano AS BIGINT) = ?")
+            params.append(int(year))
+        elif "ANO_ELEICAO" in candidate_rows.columns and not candidate_rows.empty:
+            years = sorted({int(v) for v in pd.to_numeric(candidate_rows["ANO_ELEICAO"], errors="coerce").dropna().tolist()})
+            if years:
+                placeholders = ", ".join(["?"] * len(years))
+                clauses.append(f"TRY_CAST(ano AS BIGINT) IN ({placeholders})")
+                params.extend(years)
+
+        if round_filter is not None:
+            clauses.append("TRY_CAST(turno AS BIGINT) = ?")
+            params.append(int(round_filter))
+
+        normalized_uf = self._normalize_uf_filter(state)
+        if normalized_uf:
+            clauses.append("UPPER(TRIM(CAST(uf AS VARCHAR))) = ?")
+            params.append(normalized_uf)
+        elif "SG_UF" in candidate_rows.columns and not candidate_rows.empty:
+            ufs = sorted({str(v).strip().upper() for v in candidate_rows["SG_UF"].dropna() if str(v).strip()})
+            if ufs:
+                placeholders = ", ".join(["?"] * len(ufs))
+                clauses.append(f"UPPER(TRIM(CAST(uf AS VARCHAR))) IN ({placeholders})")
+                params.extend(ufs)
+
+        col_cargo = self._pick_col(["DS_CARGO", "DS_CARGO_D"])
+        if office:
+            clauses.append("LOWER(TRIM(CAST(ds_cargo AS VARCHAR))) = ?")
+            params.append(office.strip().lower())
+        elif col_cargo and col_cargo in candidate_rows.columns and not candidate_rows.empty:
+            cargos = sorted({str(v).strip().lower() for v in candidate_rows[col_cargo].dropna() if str(v).strip()})
+            if cargos:
+                placeholders = ", ".join(["?"] * len(cargos))
+                clauses.append(f"LOWER(TRIM(CAST(ds_cargo AS VARCHAR))) IN ({placeholders})")
+                params.extend(cargos)
+
+        if municipality:
+            mun_norm = self._normalize_municipio_filter(municipality)
+            if mun_norm:
+                clauses.append(f"{self._normalized_sql_text_expr('nm_municipio')} = ?")
+                params.append(mun_norm)
+
+        sqs: list[str] = []
+        if "SQ_CANDIDATO" in candidate_rows.columns and not candidate_rows.empty:
+            for val in candidate_rows["SQ_CANDIDATO"].dropna().tolist():
+                text = re.sub(r"\.0$", "", str(val).strip())
+                if text and text.lower() != "nan":
+                    sqs.append(text)
+            sqs = sorted(set(sqs))
+
+        if sqs:
+            placeholders = ", ".join(["?"] * len(sqs))
+            if all(s.lstrip("-").isdigit() for s in sqs):
+                clauses.append(f"TRY_CAST(sq_candidato AS BIGINT) IN ({placeholders})")
+                params.extend(int(s) for s in sqs)
+            else:
+                clauses.append(f"TRIM(CAST(sq_candidato AS VARCHAR)) IN ({placeholders})")
+                params.extend(sqs)
+        else:
+            cand_norm = str(candidate_id or "").strip()
+            if not cand_norm:
+                return empty
+            cand_upper = self._normalize_value(cand_norm, uppercase=True)
+            context_where = " WHERE " + " AND ".join(clauses)
+            matched_clause: str | None = None
+            matched_param: str | None = None
+            for clause, param in (
+                ("TRIM(CAST(sq_candidato AS VARCHAR)) = ?", cand_norm),
+                ("TRIM(CAST(nr_candidato AS VARCHAR)) = ?", cand_norm),
+                (f"{self._normalized_sql_text_expr('nm_urna_candidato')} = ?", cand_upper),
+            ):
+                if self._rows(
+                    f"SELECT 1 FROM candidate_zone_votes{context_where} AND ({clause}) LIMIT 1",
+                    params + [param],
+                ):
+                    matched_clause = clause
+                    matched_param = param
+                    break
+            if matched_clause is None:
+                return empty
+            clauses.append(matched_clause)
+            params.append(matched_param)
+
+        sql = (
+            "SELECT "
+            "TRIM(CAST(nr_zona AS VARCHAR)) AS _zona, "
+            "TRIM(CAST(nm_municipio AS VARCHAR)) AS _municipio, "
+            "UPPER(TRIM(CAST(uf AS VARCHAR))) AS _uf, "
+            "NULLIF(MIN(COALESCE(TRIM(CAST(cd_municipio AS VARCHAR)), '')), '') AS _cd_municipio, "
+            "SUM(COALESCE(TRY_CAST(votos AS DOUBLE), 0.0)) AS votes "
+            "FROM candidate_zone_votes "
+            f"WHERE {' AND '.join(clauses)} "
+            "GROUP BY _zona, _municipio, _uf "
+            "ORDER BY votes DESC"
+        )
+        return self._df(sql, params)
+
     def candidate_electorate_profile(
         self,
         candidate_id: str,
@@ -2264,12 +2390,20 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
             cargo=office,
             municipio=municipality,
         )
-        col_votes = (
-            "QT_VOTOS_NOMINAIS_VALIDOS"
-            if "QT_VOTOS_NOMINAIS_VALIDOS" in candidate_rows.columns
-            else ("NR_VOTACAO_NOMINAL" if "NR_VOTACAO_NOMINAL" in candidate_rows.columns else ("QT_VOTOS_NOMINAIS" if "QT_VOTOS_NOMINAIS" in candidate_rows.columns else None))
-        )
-        if candidate_rows.empty or not col_votes:
+        lookup_rows = candidate_rows
+        if candidate_rows.empty and level_key == "zona" and self._has_candidate_zone_votes and municipality:
+            # Em cargos compactados, NM_UE guarda o nome da UF e nao o municipio; busca o candidato sem filtro municipal.
+            lookup_rows = self._candidate_filtered_df(
+                candidate_id,
+                ano=year,
+                turno=round_filter,
+                uf=normalized_state,
+                cargo=office,
+                municipio=None,
+            )
+
+        col_votes = self._pick_col(["QT_VOTOS_NOMINAIS_VALIDOS", "NR_VOTACAO_NOMINAL", "QT_VOTOS_NOMINAIS"])
+        if (lookup_rows.empty or not col_votes) and not (level_key == "zona" and self._has_candidate_zone_votes):
             return {
                 "candidate_id": str(candidate_id),
                 "level": level_key,
@@ -2279,15 +2413,15 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                 "items": [],
             }
 
-        col_uf = "SG_UF" if "SG_UF" in candidate_rows.columns else None
-        col_municipio = "NM_UE" if "NM_UE" in candidate_rows.columns else ("NM_MUNICIPIO" if "NM_MUNICIPIO" in candidate_rows.columns else None)
-        col_zona = "NR_ZONA" if "NR_ZONA" in candidate_rows.columns else ("CD_ZONA" if "CD_ZONA" in candidate_rows.columns else ("SQ_ZONA" if "SQ_ZONA" in candidate_rows.columns else None))
-        col_cargo = "DS_CARGO" if "DS_CARGO" in candidate_rows.columns else ("DS_CARGO_D" if "DS_CARGO_D" in candidate_rows.columns else None)
-        col_cd_municipio = "CD_MUNICIPIO" if "CD_MUNICIPIO" in candidate_rows.columns else None
+        col_uf = self._pick_col(["SG_UF"])
+        col_municipio = self._pick_col(["NM_UE", "NM_MUNICIPIO"])
+        col_zona = self._pick_col(["NR_ZONA", "CD_ZONA", "SQ_ZONA"])
+        col_cargo = self._pick_col(["DS_CARGO", "DS_CARGO_D"])
+        col_cd_municipio = self._pick_col(["CD_MUNICIPIO"])
         if office:
             municipal_scope = self._cargo_scope(office) == "municipio"
-        elif col_cargo:
-            cargo_norm = candidate_rows[col_cargo].fillna("").astype(str).str.strip().str.upper()
+        elif col_cargo and col_cargo in lookup_rows.columns and not lookup_rows.empty:
+            cargo_norm = lookup_rows[col_cargo].fillna("").astype(str).str.strip().str.upper()
             municipal_scope = cargo_norm.isin(MUNICIPAL_CARGOS).any()
         else:
             municipal_scope = False
@@ -2500,10 +2634,10 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                 _votes=pd.to_numeric(candidate_rows[col_votes], errors="coerce").fillna(0),
             )
         else:
-            if not col_zona:
+            if not col_zona and not self._has_candidate_zone_votes:
                 return {"candidate_id": str(candidate_id), "level": level_key, "items": []}
 
-            if municipal_scope:
+            if municipal_scope and col_zona and col_votes and not lookup_rows.empty:
                 agg, resolved_candidate_id = self._municipal_zone_candidate_base(
                     candidate_id=candidate_id,
                     year=year,
@@ -2519,9 +2653,9 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                     trace_id=trace_id,
                     source_event="candidate_vote_distribution_municipal_zone_base",
                 )
-            else:
+            elif not municipal_scope and col_zona and col_votes and not candidate_rows.empty:
                 grouped = candidate_rows.assign(
-                    _zona=candidate_rows[col_zona].fillna("").astype(str).str.strip().replace("", pd.NA),
+                    _zona=candidate_rows[col_zona].fillna("").astype(str).str.strip().str.replace(r"\.0$", "", regex=True).replace("", pd.NA),
                     _municipio=(
                         candidate_rows[col_municipio].fillna("").astype(str).str.strip().replace("", pd.NA)
                         if col_municipio
@@ -2533,7 +2667,7 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                         else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
                     ),
                     _cd_municipio=(
-                        candidate_rows[col_cd_municipio].fillna("").astype(str).str.strip().replace("", pd.NA)
+                        candidate_rows[col_cd_municipio].fillna("").astype(str).str.strip().str.replace(r"\.0$", "", regex=True).replace("", pd.NA)
                         if col_cd_municipio
                         else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
                     ),
@@ -2544,6 +2678,29 @@ class DuckDBAnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                     .agg(votes=("_votes", "sum"))
                     .sort_values("votes", ascending=False)
                 )
+            else:
+                agg = pd.DataFrame(columns=["_zona", "_municipio", "_uf", "_cd_municipio", "votes"])
+
+            if agg.empty and self._has_candidate_zone_votes:
+                agg = self._zone_votes_from_table(
+                    candidate_id=candidate_id,
+                    candidate_rows=lookup_rows,
+                    year=year,
+                    state=normalized_state,
+                    office=office,
+                    round_filter=round_filter,
+                    municipality=municipality,
+                )
+
+            if agg.empty and lookup_rows.empty:
+                return {
+                    "candidate_id": str(candidate_id),
+                    "level": level_key,
+                    "page": page,
+                    "page_size": page_size,
+                    "total_items": 0,
+                    "items": [],
+                }
 
             total_candidate_votes = float(agg["votes"].sum()) if not agg.empty else 0.0
             total_votes_safe = total_candidate_votes if total_candidate_votes > 0 else 1.0

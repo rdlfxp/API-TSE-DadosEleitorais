@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 from pathlib import Path
 from typing import Iterable
 
@@ -23,16 +24,18 @@ from app.services.analytics.common import (
 from app.domain.municipios import lookup_municipio
 from app.services.analytics.electorate import compute_electorate_profile, empty_electorate_profile
 from app.services.analytics.mixins import AnalyticsSupportMixin
+from app.services.analytics.municipal_results import PandasMunicipalResultsMixin, PandasUFResultsMixin
 from app.services.photos import PHOTO_INDEX_FILENAME, CandidatePhotoIndex
 from app.core.config import settings
 
 @dataclass
-class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
+class AnalyticsService(PandasMunicipalResultsMixin, PandasUFResultsMixin, AnalyticsSupportMixin, CandidateHistoryMixin):
     dataframe: pd.DataFrame
     default_top_n: int
     max_top_n: int
     _source_path: Path | None = field(default=None, init=False, repr=False)
     electorate_profile_df: pd.DataFrame | None = field(default=None, init=False, repr=False)
+    candidate_zone_votes_df: pd.DataFrame | None = field(default=None, init=False, repr=False)
     photo_index: CandidatePhotoIndex | None = field(default=None, init=False, repr=False)
     _official_prefeito_totals_cache: dict[int, dict[str, int]] = field(default_factory=dict, init=False, repr=False)
     _zone_geometry_index_cache: dict[str, object] | None = field(default=None, init=False, repr=False)
@@ -74,6 +77,9 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
             profile_path = Path(file_path).with_name("electorate_profile.parquet")
             if profile_path.exists():
                 service.electorate_profile_df = pd.read_parquet(profile_path)
+            zone_votes_path = Path(file_path).with_name("candidate_zone_votes.parquet")
+            if zone_votes_path.exists():
+                service.candidate_zone_votes_df = pd.read_parquet(zone_votes_path)
             service.photo_index = CandidatePhotoIndex.from_file(
                 Path(file_path).with_name(PHOTO_INDEX_FILENAME), settings.photos_base_url, settings.photos_object_prefix
             )
@@ -1378,6 +1384,133 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
             **profile,
         }
 
+    @staticmethod
+    def _zone_text_series(series: pd.Series) -> pd.Series:
+        return (
+            series.fillna("")
+            .astype(str)
+            .str.strip()
+            .str.replace(r"\.0$", "", regex=True)
+            .replace({"": pd.NA, "nan": pd.NA, "NaN": pd.NA, "<NA>": pd.NA})
+        )
+
+    def _zone_votes_from_table(
+        self,
+        *,
+        candidate_id: str,
+        candidate_rows: pd.DataFrame,
+        year: int | None,
+        state: str | None,
+        office: str | None,
+        round_filter: int | None,
+        municipality: str | None,
+    ) -> pd.DataFrame:
+        """Consulta votos por zona em candidate_zone_votes.parquet para cargos compactados no analytics."""
+        empty = pd.DataFrame(columns=["_zona", "_municipio", "_uf", "_cd_municipio", "votes"])
+        df = self.candidate_zone_votes_df
+        if df is None or df.empty:
+            return empty
+
+        mask = df["nr_zona"].notna() & self._zone_text_series(df["nr_zona"]).notna()
+        if year is not None:
+            mask = mask & (pd.to_numeric(df["ano"], errors="coerce") == int(year)).fillna(False)
+        elif "ANO_ELEICAO" in candidate_rows.columns and not candidate_rows.empty:
+            years = {int(v) for v in pd.to_numeric(candidate_rows["ANO_ELEICAO"], errors="coerce").dropna().tolist()}
+            if years:
+                mask = mask & pd.to_numeric(df["ano"], errors="coerce").isin(years).fillna(False)
+
+        if round_filter is not None:
+            mask = mask & (pd.to_numeric(df["turno"], errors="coerce") == int(round_filter)).fillna(False)
+
+        normalized_uf = self._normalize_uf_filter(state)
+        df_uf = df["uf"].fillna("").astype(str).str.strip().str.upper()
+        if normalized_uf:
+            mask = mask & (df_uf == normalized_uf)
+        elif "SG_UF" in candidate_rows.columns and not candidate_rows.empty:
+            ufs = {str(v).strip().upper() for v in candidate_rows["SG_UF"].dropna() if str(v).strip()}
+            if ufs:
+                mask = mask & df_uf.isin(ufs)
+
+        col_cargo = self._pick_col(["DS_CARGO", "DS_CARGO_D"])
+        df_cargo = df["ds_cargo"].fillna("").astype(str).str.strip().str.lower()
+        if office:
+            mask = mask & (df_cargo == office.strip().lower())
+        elif col_cargo and col_cargo in candidate_rows.columns and not candidate_rows.empty:
+            cargos = {str(v).strip().lower() for v in candidate_rows[col_cargo].dropna() if str(v).strip()}
+            if cargos:
+                mask = mask & df_cargo.isin(cargos)
+
+        if municipality:
+            mun_norm = self._normalize_municipio_filter(municipality)
+            if mun_norm:
+                df_mun = df["nm_municipio"].fillna("").astype(str).map(self._normalize_municipio_filter)
+                mask = mask & (df_mun == mun_norm)
+
+        scoped = df[mask]
+        if scoped.empty:
+            return empty
+
+        sqs: set[str] = set()
+        if "SQ_CANDIDATO" in candidate_rows.columns and not candidate_rows.empty:
+            for val in candidate_rows["SQ_CANDIDATO"].dropna().tolist():
+                text = re.sub(r"\.0$", "", str(val).strip())
+                if text and text.lower() != "nan":
+                    sqs.add(text)
+
+        if sqs:
+            if all(s.lstrip("-").isdigit() for s in sqs):
+                sq_nums = {int(s) for s in sqs}
+                cand_mask = pd.to_numeric(scoped["sq_candidato"], errors="coerce").isin(sq_nums).fillna(False)
+            else:
+                cand_mask = self._zone_text_series(scoped["sq_candidato"]).isin(sqs).fillna(False)
+            matched = scoped[cand_mask]
+        else:
+            cand_norm = str(candidate_id or "").strip()
+            if not cand_norm:
+                return empty
+            cand_upper = self._normalize_value(cand_norm, uppercase=True)
+            matched = pd.DataFrame()
+            for col_name, target in (
+                ("sq_candidato", cand_norm),
+                ("nr_candidato", cand_norm),
+                ("nm_urna_candidato", cand_upper),
+            ):
+                if col_name not in scoped.columns:
+                    continue
+                if col_name == "nm_urna_candidato":
+                    col_mask = (
+                        scoped[col_name]
+                        .fillna("")
+                        .astype(str)
+                        .map(lambda value: self._normalize_value(value, uppercase=True))
+                        == target
+                    )
+                else:
+                    col_mask = self._zone_text_series(scoped[col_name]).fillna("") == target
+                if col_mask.any():
+                    matched = scoped[col_mask]
+                    break
+
+        if matched.empty:
+            return empty
+
+        prepared = pd.DataFrame(
+            {
+                "_zona": self._zone_text_series(matched["nr_zona"]),
+                "_municipio": matched["nm_municipio"].fillna("").astype(str).str.strip().replace("", pd.NA),
+                "_uf": matched["uf"].fillna("").astype(str).str.strip().str.upper().replace("", pd.NA),
+                "_cd_municipio": self._zone_text_series(matched["cd_municipio"]),
+                "_votes": pd.to_numeric(matched["votos"], errors="coerce").fillna(0.0),
+            }
+        ).dropna(subset=["_zona"])
+        if prepared.empty:
+            return empty
+        return (
+            prepared.groupby(["_zona", "_municipio", "_uf", "_cd_municipio"], as_index=False, dropna=False)
+            .agg(votes=("_votes", "sum"))
+            .sort_values("votes", ascending=False)
+        )
+
     def candidate_vote_distribution(
         self,
         candidate_id: str,
@@ -1409,8 +1542,37 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
             municipio=normalized_municipio,
         )
         candidate_rows = scoped[self._candidate_mask(scoped, candidate_id)].copy()
+        lookup_rows = candidate_rows
+        if lookup_rows.empty and level_key == "zona" and self.candidate_zone_votes_df is not None:
+            unfiltered_mun = (
+                self._apply_filters(
+                    ano=year,
+                    turno=round_filter,
+                    uf=normalized_state,
+                    cargo=office,
+                    municipio=None,
+                )
+                if normalized_municipio
+                else scoped
+            )
+            lookup_rows = unfiltered_mun[self._candidate_mask(unfiltered_mun, candidate_id)].copy()
+            if lookup_rows.empty:
+                cand_upper = self._normalize_value(candidate_id, uppercase=True)
+                for col_name in ("NM_CANDIDATO", "NM_URNA_CANDIDATO"):
+                    if col_name in unfiltered_mun.columns:
+                        name_mask = (
+                            unfiltered_mun[col_name]
+                            .fillna("")
+                            .astype(str)
+                            .map(lambda value: self._normalize_value(value, uppercase=True))
+                            == cand_upper
+                        )
+                        if name_mask.any():
+                            lookup_rows = unfiltered_mun[name_mask].copy()
+                            break
+
         col_votes = self._pick_col(["QT_VOTOS_NOMINAIS_VALIDOS", "NR_VOTACAO_NOMINAL", "QT_VOTOS_NOMINAIS"])
-        if candidate_rows.empty or not col_votes:
+        if (lookup_rows.empty or not col_votes) and not (level_key == "zona" and self.candidate_zone_votes_df is not None):
             return {
                 "candidate_id": str(candidate_id),
                 "level": level_key,
@@ -1424,10 +1586,11 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
         col_municipio = self._pick_col(["NM_UE", "NM_MUNICIPIO"])
         col_zona = self._pick_col(["NR_ZONA", "CD_ZONA", "SQ_ZONA"])
         col_cargo = self._pick_col(["DS_CARGO", "DS_CARGO_D"])
+        col_cd_municipio = self._pick_col(["CD_MUNICIPIO"])
         if office:
             municipal_scope = self._cargo_scope(office) == "municipio"
-        elif col_cargo:
-            cargo_norm = self._normalize_text(candidate_rows[col_cargo]).apply(self._normalize_ascii_upper)
+        elif col_cargo and not lookup_rows.empty:
+            cargo_norm = self._normalize_text(lookup_rows[col_cargo]).apply(self._normalize_ascii_upper)
             municipal_scope = cargo_norm.isin(MUNICIPAL_CARGOS).any()
         else:
             municipal_scope = False
@@ -1531,29 +1694,58 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                 "items": items,
             }
         else:
-            if not col_zona:
+            if not col_zona and self.candidate_zone_votes_df is None:
                 return {"candidate_id": str(candidate_id), "level": level_key, "items": []}
-            normalized_zone = self._normalize_text(candidate_rows[col_zona]).replace("", pd.NA)
-            grouped = candidate_rows.assign(
-                _zona=normalized_zone,
-                _municipio=(
-                    self._normalize_text(candidate_rows[col_municipio]).replace("", pd.NA)
-                    if col_municipio
-                    else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
-                ),
-                _uf=(
-                    self._normalize_text(candidate_rows[col_uf]).str.upper().replace("", pd.NA)
-                    if col_uf
-                    else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
-                ),
-                _votes=pd.to_numeric(candidate_rows[col_votes], errors="coerce").fillna(0),
-            ).dropna(subset=["_zona"])
+            if col_zona and col_votes and not candidate_rows.empty:
+                normalized_zone = self._zone_text_series(candidate_rows[col_zona])
+                grouped = candidate_rows.assign(
+                    _zona=normalized_zone,
+                    _municipio=(
+                        self._normalize_text(candidate_rows[col_municipio]).replace("", pd.NA)
+                        if col_municipio
+                        else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
+                    ),
+                    _uf=(
+                        self._normalize_text(candidate_rows[col_uf]).str.upper().replace("", pd.NA)
+                        if col_uf
+                        else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
+                    ),
+                    _cd_municipio=(
+                        self._zone_text_series(candidate_rows[col_cd_municipio])
+                        if col_cd_municipio
+                        else pd.Series([pd.NA] * len(candidate_rows), index=candidate_rows.index)
+                    ),
+                    _votes=pd.to_numeric(candidate_rows[col_votes], errors="coerce").fillna(0),
+                ).dropna(subset=["_zona"])
 
-            agg = (
-                grouped.groupby(["_zona", "_municipio", "_uf"], as_index=False)
-                .agg(votes=("_votes", "sum"))
-                .sort_values("votes", ascending=False)
-            )
+                agg = (
+                    grouped.groupby(["_zona", "_municipio", "_uf", "_cd_municipio"], as_index=False, dropna=False)
+                    .agg(votes=("_votes", "sum"))
+                    .sort_values("votes", ascending=False)
+                )
+            else:
+                agg = pd.DataFrame(columns=["_zona", "_municipio", "_uf", "_cd_municipio", "votes"])
+
+            if agg.empty and self.candidate_zone_votes_df is not None:
+                agg = self._zone_votes_from_table(
+                    candidate_id=candidate_id,
+                    candidate_rows=lookup_rows,
+                    year=year,
+                    state=normalized_state,
+                    office=office,
+                    round_filter=round_filter,
+                    municipality=municipality,
+                )
+
+            if agg.empty and lookup_rows.empty:
+                return {
+                    "candidate_id": str(candidate_id),
+                    "level": level_key,
+                    "page": page,
+                    "page_size": page_size,
+                    "total_items": 0,
+                    "items": [],
+                }
             if municipal_scope:
                 self._log_municipal_zone_debug(
                     event="candidate_vote_distribution_municipal_zone_base",
@@ -1579,8 +1771,12 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
             items: list[dict[str, object]] = []
             for _, row in agg.iterrows():
                 zone_id = str(row["_zona"])
-                row_votes = float(row["votes"])
+                row_votes = float(pd.to_numeric(row["votes"], errors="coerce") or 0.0)
                 vote_share = round((row_votes / total_votes_safe) * 100, 4)
+                row_municipio = str(row["_municipio"]) if pd.notna(row["_municipio"]) else None
+                row_uf = str(row["_uf"]) if pd.notna(row["_uf"]) else None
+                row_cd = row["_cd_municipio"] if "_cd_municipio" in row.index and pd.notna(row["_cd_municipio"]) else None
+                codes = lookup_municipio(row_uf, row_cd, row_municipio)
                 if municipal_scope:
                     impact = _impact_category(vote_share)
                     items.append(
@@ -1593,10 +1789,10 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                             "candidate_total_share": vote_share,
                             "zone_id": zone_id,
                             "zone_name": f"Zona {zone_id}",
-                            "municipio": (
-                                str(row["_municipio"]) if pd.notna(row["_municipio"]) else None
-                            ),
-                            "uf": str(row["_uf"]) if pd.notna(row["_uf"]) else None,
+                            "municipio": row_municipio,
+                            "uf": row_uf,
+                            "cd_municipio": codes["cd_municipio"],
+                            "cd_municipio_ibge": codes["cd_municipio_ibge"],
                             "categoria_impacto": impact,
                             "percentual_no_total_do_candidato": vote_share,
                         }
@@ -1613,6 +1809,12 @@ class AnalyticsService(AnalyticsSupportMixin, CandidateHistoryMixin):
                             "label": label,
                             "votes": int(row_votes),
                             "vote_share": vote_share,
+                            "zone_id": zone_id,
+                            "zone_name": f"Zona {zone_id}",
+                            "municipio": row_municipio,
+                            "uf": row_uf,
+                            "cd_municipio": codes["cd_municipio"],
+                            "cd_municipio_ibge": codes["cd_municipio_ibge"],
                         }
                     )
             sort_map = {

@@ -33,6 +33,8 @@ ANALYTICS_ENCODING=utf-8
 RATE_LIMIT_ENABLED=true
 RATE_LIMIT_WINDOW_SECONDS=60
 RATE_LIMIT_MAX_REQUESTS_PER_IP=120
+SERVICE_TOKENS=                      # tokens do BFF do site, separados por virgula (vazio = desligado)
+RATE_LIMIT_MAX_REQUESTS_PER_SERVICE_TOKEN=3000
 REDIS_ENABLED=true
 REDIS_URL=redis://redis:6379/0
 ```
@@ -338,6 +340,17 @@ diferentes apenas com cuidado, pois nao representa "votos" de uma disputa.
 `group_by` aceitos em `/ranking`: `candidato`, `partido`, `cargo`, `uf`.
 `group_by` aceitos em `/vagas-oficiais`: `cargo`, `uf`, `municipio`.
 
+### Token de servico (BFF do site)
+
+O BFF do site (Cloudflare Workers) envia `X-Service-Token: <token>` e passa a ter uma cota propria
+(`RATE_LIMIT_MAX_REQUESTS_PER_SERVICE_TOKEN` por janela), separada da cota por IP do app iOS.
+
+- O token so muda a cota; os dados continuam publicos. Nao ha acesso extra.
+- `SERVICE_TOKENS` aceita varios tokens separados por virgula: para girar, publique o novo, troque no Worker, remova o antigo.
+- Token presente e invalido (ou `SERVICE_TOKENS` vazio): `401`, sem cair na cota por IP, para que erro de configuracao apareca logo.
+- O contador usa um rotulo derivado (hash) do token; o token nunca vai para log nem para o Redis.
+- Gere com `python -c "import secrets; print(secrets.token_urlsafe(32))"` e guarde como secret do Worker, nunca no navegador.
+
 ### Contrato de erro (padrao)
 
 Todas as rotas de analytics retornam erro no formato:
@@ -350,7 +363,9 @@ Todas as rotas de analytics retornam erro no formato:
 
 Casos comuns:
 - `400`: regra de negocio invalida (ex.: `group_by` nao suportado)
+- `401`: cabecalho `X-Service-Token` presente, mas invalido (ou recurso desligado)
 - `422`: parametros de consulta invalidos
+- `429`: limite de requisicoes excedido (por IP, ou por token de servico)
 - `503`: base analytics indisponivel
 
 ## 6) Contrato `/v1` (exemplos)
@@ -561,6 +576,26 @@ Erro `400`:
   "message": "group_by invalido ou coluna ausente no dataset"
 }
 ```
+
+### `GET /resultado-municipios?ano=2022&cargo=Presidente&uf=SP&turno=2&top_n=3`
+
+Quem liderou a votacao do cargo em cada municipio da UF (base do mapa coropletico do site).
+
+- `uf` e `cargo` obrigatorios; `ano` (ou `year`) obrigatorio. `turno` (1-2) e `top_n` (1-10, padrao 3) opcionais.
+- Sem `turno`, cada municipio usa o **ultimo turno disputado nele** (`turno_referencia`); os votos nunca sao somados entre turnos.
+- O lider e o mais votado no municipio (votos nominais validos, somados nas zonas), nao o eleito da disputa. Empate: menor numero do candidato; `margem_pp` e a diferenca percentual entre o 1o e o 2o (`null` com um unico candidato).
+- `situacao` so vem para Prefeito/Vereador (a do Presidente e nacional): `null` nos demais.
+- Cargos: Presidente, Governador, Senador, Prefeito, Vereador, Deputado Federal/Estadual/Distrital. Governador, Senador e Deputados leem `candidate_zone_votes` (2018 em diante).
+- Sem dados para a combinacao: `404` (nao fica em cache). Cargo invalido ou ano ausente: `400`.
+
+### `GET /resultado-ufs?ano=2022&cargo=Presidente&turno=2&top_n=3`
+
+Quem liderou a votacao em cada UF (nivel Brasil do mapa). So Presidente, Governador e Senador.
+
+- `ano` (ou `year`) e `cargo` obrigatorios; `turno` (1-2) e `top_n` (1-10, padrao 3) opcionais. Sem `turno`, cada UF usa o ultimo turno com votos.
+- Mesmo formato do `resultado-municipios` (lider, `margem_pp`, `candidatos`), com `uf` no lugar do municipio. Presidente inclui `ZZ` (voto no exterior).
+- Sem dados: `404` (nao fica em cache). Cargo fora da lista ou ano ausente: `400`.
+- Atencao: Governador de 2010 e 2014 tem votos absolutos aproximadamente em dobro no `analytics` curado (SP 2014: Alckmin 24,46 mi; o TSE registra cerca de 12,2 mi). Os percentuais e o lider nao mudam; os totais sim.
 
 ### `GET /ocupacao-genero?ano=2022&uf=SP`
 
@@ -953,3 +988,37 @@ API-MeuCandidato/
   requirements.txt
   README.md
 ```
+
+## 13) Próximas Prioridades (Backlog Prioritário)
+
+### Prioridade 1 — Dados por Zona Eleitoral e Local de Votação
+- **Escopo de cargos:** Atingir granularidade no nível de **zonas eleitorais** para todos os candidatos:
+  - Prefeito e Vereador
+  - Presidente e Governador
+  - Deputado Federal, Deputado Estadual (e Distrital) e Senador
+- **Identificação do local:** Mapear e incluir em cada zona eleitoral o **nome do local onde ela está localizada ou a localidade/região que ela representa**.
+- **Recorte temporal:** Cobrir pelo menos os **últimos 5 anos/ciclos de eleição até a última (2026)** (ex.: 2018, 2020, 2022, 2024 e 2026).
+
+#### Diagnóstico (2026-11-21) — o que já existe e o que falta
+- **Já existe:** rota `GET /v1/candidates/{id}/vote-distribution?level=zona` (itens com `zone_id`, `zone_name="Zona N"`, `municipio`, `uf`, `cd_municipio`, `cd_municipio_ibge`); `electorate_profile.parquet` com eleitorado por (ano, UF, município, zona), cobrindo 2000–2026 (~6.100–6.300 zonas por ano); CSVs brutos `votacao_candidato_munzona_<ano>` com `NR_ZONA` para todos os cargos em 2018–2026.
+- **Lacuna 1 — votos por zona de Deputado Federal/Estadual/Distrital, Governador e Senador:** em `analytics.parquet` (2018, 2022, 2026) esses cargos estão compactados (1 linha por candidato/turno, `NR_ZONA` nulo — `COMPACT_CARGOS` em `scripts/merge_curated_year.py`), então `level=zona` volta vazio. Só Presidente (2018/2022/2026), Prefeito e Vereador (2020/2024) têm zona. Snapshots antigos (`analytics.pre-2026.parquet`) tinham zona, mas com ~3,7 mi linhas só de Dep. Federal 2022.
+- **Lacuna 2 — nome do local:** `zone_name` é só `"Zona N"`; nenhum dado de local (zona → município/bairro/escola) é carregado. Item #6/#25 do doc do app (locais de votação e rota da zona) segue sem implementação.
+- **Plano sugerido:** (a) tabela separada `candidate_zone_votes.parquet` (ano, turno, cargo, UF, cd_municipio, zona, SQ_CANDIDATO, votos) gerada a partir dos munzona brutos, sem inflar contagens do `analytics.parquet`; (b) tabela `zone_locations.parquet` (ano, UF, cd_municipio, zona → município(s) atendido(s), sede/cartório e, se disponível, locais de votação com nome, endereço, bairro e lat/long) a partir do dataset TSE "eleitorado por local de votação" (a confirmar disponibilidade 2018/2026) e/ou cadastro de zonas do TSE; (c) adaptar `level=zona` e `zone_name` para usar essas tabelas.
+
+#### Andamento — `candidate_zone_votes.parquet` (2026-11-21) ✅ gerada localmente
+- Script: `scripts/build_candidate_zone_votes.py --years 2018 2020 2022 2024 2026` (testes em `tests/test_build_candidate_zone_votes.py`). Gera 1 parquet por ano em `data/curated/.zone_votes_parts/` e junta com DuckDB; `--reuse-parts` retoma, `--merge` refaz só alguns anos. ~1 h de execução, 30 MB de saída, ~27,7 mi de linhas.
+- Colunas: `ano, turno, uf, cd_municipio, nm_municipio, nr_zona, cd_cargo, ds_cargo, sq_candidato, nr_candidato, nm_urna_candidato, sg_partido, votos` (votos = `QT_VOTOS_NOMINAIS_VALIDOS`). Chave única: `(ano, turno, uf, cd_municipio, nr_zona, cd_cargo, sq_candidato)`.
+- Validação: soma de votos por ano/cargo é **idêntica** à do `analytics.parquet` em todos os 22 pares ano×cargo (diferença 0); sem chaves duplicadas nem nulos.
+- Zonas por cargo/ano (UF+município+zona): ~6.060–6.110 para Deputados, Governador e Senador; 6.240–6.292 para Presidente (inclui exterior); ~6.060–6.080 para Prefeito/Vereador. Deputado Distrital: 19 zonas (DF).
+- **Pendente:** adicionar o arquivo a `upload_to_r2.py`/`publish_snapshot.py`/`data-refresh.yml` e a `Settings` (`r2_object_key_...`); gerar a tabela de locais (`zone_locations`).
+
+#### Andamento — Integração de `level=zona` com `candidate_zone_votes.parquet` (2026-11-21) ✅ implementado
+- `DuckDBAnalyticsService` (`app/services/analytics/duckdb_service.py`) e `AnalyticsService` (`app/services/analytics/pandas_service.py`) agora carregam `candidate_zone_votes.parquet` automaticamente quando presente ao lado do `analytics.parquet`.
+- `candidate_vote_distribution(..., level="zona")` passa a usar `candidate_zone_votes.parquet` para cargos compactados (`Deputado Federal`, `Deputado Estadual`, `Deputado Distrital`, `Governador`, `Senador`), mantendo suporte a busca por `SQ_CANDIDATO`, `NR_CANDIDATO` ou nome civil (`NM_CANDIDATO`) e filtro por município (`municipality`/`municipio`), além de paridade de campos (`zone_id`, `zone_name`, `municipio`, `uf`, `cd_municipio`, `cd_municipio_ibge`).
+- `app/main.py` inclui `candidate_zone_votes.parquet` no `file_content_version(...)` para invalidar o cache na troca de snapshot.
+
+### Prioridade 2 — Correção do Vínculo de Fotos nos Anos Antigos
+- **Problema identificado:** Em eleições mais antigas, as fotos estão trocadas/desalinhadas — exibe-se o nome de um candidato com a foto de outro (provavelmente relacionado à colisão de `SQ_CANDIDATO` entre UFs/municípios ou chave de indexação das fotos).
+- **Anos já confirmados com erro:** `2000` e `2002`.
+- **Ação necessária:** Auditar, testar e corrigir o mapeamento de fotos nos anos `2000` e `2002`, além de validar todos os demais anos antigos (ex.: `2004`, `2006`, `2008`, `2010`, `2012`, `2014`, `2016`).
+
